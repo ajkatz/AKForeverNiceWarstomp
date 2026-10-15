@@ -28,6 +28,7 @@ A Tauren's War Stomp that lands deserves to be called. **When a Tauren near you 
 Settings are saved for the account: a War Stomp is a War Stomp on every character.
 
 Source and issues: https://github.com/ajkatz/AKForeverNiceWarstomp
+Community: questions, bug reports and ideas for the AKForever addons - join the Discord: https://discord.gg/cFvvvHVm4J
 
 ## Logo and screenshots
 
