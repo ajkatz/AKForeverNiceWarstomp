@@ -1,5 +1,10 @@
 # AKForeverNiceWarstomp
 
+## 0.1.1
+
+- Listing and README: every command named, and the Community paragraph with the Discord invite. The
+  addon itself is unchanged.
+
 ## 0.1.0 - first public release
 
 For **World of Warcraft: Forever** (1.60.1, Interface 16001).
