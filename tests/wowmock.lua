@@ -6,6 +6,11 @@
 --    people's casts arrive with the spell hidden, as on the real client;
 --  * chat: C_ChatInfo.SendChatMessage goes out only inside a key press (Mock.key, Mock.slash); outside
 --    one the client answers with ADDON_ACTION_BLOCKED, as the Forever realms do;
+--  * the chat lockdown: while a battleground match, a boss fight or a keystone run is on (Mock.restrict)
+--    the client takes no chat from addon code at all, key press or not - every send is refused with
+--    ADDON_ACTION_BLOCKED (seen 2026-12-11 in Alterac Valley). The client says so when asked
+--    (C_ChatInfo.InChatMessagingLockdown, C_RestrictedActions.IsAddOnRestrictionActive). Every refused
+--    send is counted (Mock.blocked), and the tests fail a scenario that did not expect it;
 --  * the keyboard: a frame with the keyboard enabled hears every key; one that does not pass keys on
 --    SWALLOWS them, which the tests count (it must never happen);
 --  * events, one-shot timers, the slash command table, saved variables, the clock, secret values.
@@ -134,9 +139,12 @@ function Mock.install(options)
     Mock.named = {}
     Mock.frames, Mock.printed, Mock.timers, Mock.errors = {}, {}, {}, {}
     Mock.said, Mock.sounds, Mock.swallowed, Mock.forbidden = {}, {}, 0, 0
+    Mock.blocked, Mock.expectBlocked = 0, 0 -- chat sends the client refused; how many the scenario expects
     Mock.state = {
         now = 1000, combat = options.combat or false, hardware = false, unknownEvents = {},
         chatBlockedEvenInKeyPress = options.chatBlockedEvenInKeyPress or false,
+        restrictions = {},                                  -- [name] = true: the client's addon restrictions in force
+        lockdownUnsaid = options.lockdownUnsaid or false,   -- a client that refuses, and says "no lockdown" when asked
         propagateIgnored = options.propagateIgnored or false,
         keyUpBlocked = options.keyUpBlocked or false,
         noKeyUps = options.noKeyUps or false, -- this client: the frame is never told that a key came up
@@ -208,7 +216,21 @@ function Mock.install(options)
     global("Enum", {
         SpellDiminishCategory = { Root = 0, Taunt = 1, Stun = 2 },
         SpellDiminishRuleset = { None = 0, PvE = 1, PvP = 2 },
+        AddOnRestrictionType = (not options.noRestrictionApi) and Mock.RESTRICTION_TYPES or nil,
     })
+    if not options.noRestrictionApi then
+        global("C_RestrictedActions", { IsAddOnRestrictionActive = function(kind)
+            if state.lockdownUnsaid then
+                return false
+            end
+            for name, value in pairs(Mock.RESTRICTION_TYPES) do
+                if value == kind then
+                    return state.restrictions[name] == true
+                end
+            end
+            return false
+        end })
+    end
     global("C_Spell", { GetSpellName = function(id)
         return ({ [Mock.STOMP] = "War Stomp", [Mock.BOLT] = "Lightning Bolt", [Mock.STOMP2] = "War Stomp" })[id]
     end })
@@ -235,11 +257,15 @@ function Mock.install(options)
         return { name = name, spellId = Mock.STOMP }
     end })
 
-    -- chat: only inside a key press
+    -- chat: only inside a key press - and not at all while the client's chat lockdown is on
     global("C_ChatInfo", {
         AreOutgoingAddonChatMessagesRestricted = function() return true end,
+        InChatMessagingLockdown = (not options.noLockdownApi) and function()
+            return Mock.chatLocked() and not state.lockdownUnsaid
+        end or nil,
         SendChatMessage = function(text, kind)
-            if not state.hardware or state.chatBlockedEvenInKeyPress then
+            if not state.hardware or state.chatBlockedEvenInKeyPress or Mock.chatLocked() then
+                Mock.blocked = Mock.blocked + 1
                 Mock.fire("ADDON_ACTION_BLOCKED", ADDON, "UNKNOWN()")
                 return
             end
@@ -322,6 +348,35 @@ function Mock.advance(seconds)
         timer.fn()
     end
     state.now = target
+end
+
+------------------------------------------------------------------------
+-- The client's addon restrictions (Enum.AddOnRestrictionType, build 71346)
+------------------------------------------------------------------------
+Mock.RESTRICTION_TYPES = { Combat = 0, Encounter = 1, ChallengeMode = 2, PvPMatch = 3, Map = 4, Chat = 5 }
+
+-- the ones under which the client takes no chat from addon code
+local CHAT_LOCKS = { Encounter = true, ChallengeMode = true, PvPMatch = true, Chat = true }
+
+function Mock.chatLocked()
+    for name in pairs(Mock.state.restrictions) do
+        if CHAT_LOCKS[name] then
+            return true
+        end
+    end
+    return false
+end
+
+-- a restriction comes into force (a battleground match begins: "PvPMatch"; a boss is pulled:
+-- "Encounter") or ends; the client says so with an event - before it is in force, after it has ended
+function Mock.restrict(name)
+    Mock.fire("ADDON_RESTRICTION_STATE_CHANGED", Mock.RESTRICTION_TYPES[name], 1)
+    Mock.state.restrictions[name] = true
+end
+
+function Mock.unrestrict(name)
+    Mock.state.restrictions[name] = nil
+    Mock.fire("ADDON_RESTRICTION_STATE_CHANGED", Mock.RESTRICTION_TYPES[name], 0)
 end
 
 ------------------------------------------------------------------------

@@ -27,6 +27,9 @@ local function scenario(name, fn)
     if ok and Mock.forbidden > 0 then
         ok, err = false, "the addon did " .. Mock.forbidden .. " forbidden thing(s): the client's \"has been blocked\" popup"
     end
+    if ok and Mock.blocked ~= Mock.expectBlocked then
+        ok, err = false, "the client refused " .. Mock.blocked .. " chat message(s) of the addon's (\"Interface action failed because of an AddOn\"); the scenario expected " .. Mock.expectBlocked
+    end
     if ok then
         passed = passed + 1
         Mock.realPrint("  ok    " .. name)
@@ -548,6 +551,7 @@ scenario("a key coming up carries the yell too - unless this client refuses that
 
     -- a client that does not count releases: refused once, then left alone
     ns = start({ keyUpBlocked = true })
+    Mock.expectBlocked = 1 -- (the one refusal it learns from)
     pull(2)
     Mock.keyDown("W")
     Mock.stomp({ 1 })
@@ -611,6 +615,7 @@ end)
 
 scenario("a client that refuses the yell even inside a key press: noted, no error", function()
     local ns = start({ chatBlockedEvenInKeyPress = true })
+    Mock.expectBlocked = 1
     pull(1)
     Mock.stomp({ 1 })
     Mock.advance(0.7)
@@ -619,6 +624,141 @@ scenario("a client that refuses the yell even inside a key press: noted, no erro
     equal(ns.db.yells[1].result, "blocked by the client")
     equal(ns.Call.counts.blocked, 1)
     equal(#ns.blockedActions, 1)
+end)
+
+-- another Tauren's stomp that lands on these nameplates (the call the addon is for)
+local function hollyStomps(plates)
+    Mock.unit("party1", { name = "Holly Boy", race = "Tauren", player = true })
+    Mock.unitEvent("party1", "UNIT_SPELLCAST_START", "party1", "Cast-1", Mock.SECRET)
+    Mock.advance(0.5)
+    for _, index in ipairs(plates) do
+        Mock.plateGone(index); Mock.plate(index)
+        Mock.stunned("nameplate" .. index)
+    end
+    Mock.unitEvent("party1", "UNIT_SPELLCAST_SUCCEEDED", "party1", "Cast-1", Mock.SECRET)
+    Mock.advance(0.7)
+end
+
+scenario("a battleground match: the client takes no chat from an addon there, key press or not - the call is dropped unsent, nothing is refused", function()
+    -- seen 2026-12-11, Alterac Valley, build 71346: every yell sent inside a key press was refused
+    -- ("Interface action failed because of an AddOn"), in a fight and out of one; not one was heard
+    local ns = start({ mine = false })
+    pull(3)
+    Mock.restrict("PvPMatch") -- the gates open
+    hollyStomps({ 1, 2 })
+    equal(lastStomp(ns).grade, "nice", "the stomp is seen and written down all the same")
+    Mock.key("W")
+    equal(#Mock.said, 0, "nothing sent"); equal(Mock.blocked, 0, "so nothing refused")
+    equal(ns.db.yells[1].result, "not sent: the client takes no chat from an addon here")
+    equal(ns.db.yells[1].client, "chat lockdown, PvPMatch", "what the client said is kept with the call")
+    equal(ns.Call.counts.locked, 1); equal(ns.Call.counts.sent, 0); equal(#ns.blockedActions, 0)
+    Mock.key("S"); Mock.key("1")
+    equal(Mock.blocked, 0, "and not on a later key either")
+
+    -- out of a fight it is the same (one of the six that day came out of combat)
+    Mock.advance(10)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(#Mock.said, 0); equal(ns.Call.counts.locked, 2)
+
+    -- '/ws test' says why instead of trying
+    Mock.advance(10)
+    Mock.slash("test")
+    equal(#Mock.said, 0); equal(Mock.blocked, 0)
+    check(printed("no yell: the client takes no chat from an addon"), "said why")
+    equal(ns.Call:Describe().lockdown, "chat lockdown, PvPMatch")
+
+    -- the match is over: the yell is back
+    Mock.unrestrict("PvPMatch")
+    Mock.advance(10)
+    hollyStomps({ 1, 2, 3 })
+    Mock.key("W")
+    equal(#Mock.said, 1); equal(Mock.said[1].text, "NICE WARSTOMP!!!")
+    equal(ns.db.yells[#ns.db.yells].result, "heard")
+    equal(ns.Call:Describe().lockdown, nil)
+end)
+
+scenario("a boss fight and a keystone run lock chat the same way; a client that only names its restrictions is believed too", function()
+    -- (the night before, 2026-12-11 00:16, one yell was refused in a Scholomance fight; the one before
+    -- it, on the trash, was heard)
+    local ns = start({ mine = false, noLockdownApi = true })
+    pull(2)
+    Mock.restrict("Map") -- a dungeon map alone locks nothing
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(#Mock.said, 1, "on the trash the yell goes out"); equal(ns.db.yells[1].result, "heard")
+    equal(ns.db.yells[1].client, "Map", "what was in force is kept with a yell that went out too")
+    Mock.restrict("Encounter") -- the boss is pulled
+    Mock.advance(10)
+    hollyStomps({ 1, 2 })
+    Mock.key("W")
+    equal(#Mock.said, 1, "not in the boss fight"); equal(Mock.blocked, 0)
+    equal(ns.db.yells[2].result, "not sent: the client takes no chat from an addon here"); equal(ns.db.yells[2].client, "Encounter, Map")
+    Mock.unrestrict("Encounter")
+    Mock.restrict("ChallengeMode")
+    Mock.advance(10)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(#Mock.said, 1, "nor in a keystone run"); equal(Mock.blocked, 0); equal(ns.Call.counts.locked, 2)
+    Mock.unrestrict("ChallengeMode")
+    Mock.restrict("Combat") -- a fight alone has never kept a yell in
+    Mock.advance(10)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(#Mock.said, 2)
+
+    -- a client that knows none of this (an older build) yells as it always did
+    ns = start({ mine = false, noLockdownApi = true, noRestrictionApi = true })
+    pull(1)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(#Mock.said, 1); equal(ns.Call:Describe().lockdown, nil)
+end)
+
+scenario("a client that refuses a yell without having said so: one refusal, then quiet until the place changes", function()
+    local ns, state = start({ mine = false, lockdownUnsaid = true })
+    Mock.expectBlocked = 1 -- the one it learns from, and no second
+    pull(2)
+    Mock.restrict("PvPMatch") -- in force, but the client answers "no lockdown" when asked
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(ns.db.yells[1].result, "blocked by the client"); equal(Mock.blocked, 1)
+    equal(ns.db.yells[1].client, "nothing", "what the client said when it refused is kept: nothing")
+    equal(ns.Call:Describe().refusedHere, true)
+    check(printed("the client refused the yell here"), "said once")
+    Mock.advance(10)
+    hollyStomps({ 1, 2 })
+    Mock.key("W"); Mock.key("S")
+    equal(Mock.blocked, 1, "not tried again")
+    equal(ns.db.yells[2].result, "not sent: the client refused a yell here"); equal(ns.Call.counts.quiet, 1)
+    -- a fight beginning or ending is no change of place
+    Mock.restrict("Combat"); Mock.unrestrict("Combat")
+    Mock.advance(10)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(Mock.blocked, 1, "still quiet")
+
+    -- the match ends, a loading screen: the yell is tried again, and heard
+    Mock.unrestrict("PvPMatch")
+    Mock.fire("PLAYER_ENTERING_WORLD")
+    equal(ns.Call:Describe().refusedHere, false)
+    Mock.advance(10)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(#Mock.said, 1); equal(ns.db.yells[#ns.db.yells].result, "heard"); equal(Mock.blocked, 1)
+
+    -- '/ws test' is your own key press and your own wish: it tries even while the addon keeps quiet,
+    -- and a yell that is heard ends the quiet
+    state.chatBlockedEvenInKeyPress = true
+    Mock.expectBlocked = 2
+    Mock.advance(10)
+    hollyStomps({ 1 })
+    Mock.key("W")
+    equal(Mock.blocked, 2); equal(ns.Call:Describe().refusedHere, true)
+    state.chatBlockedEvenInKeyPress = false
+    Mock.advance(10)
+    Mock.slash("test")
+    equal(#Mock.said, 2, "the test went out"); equal(ns.Call:Describe().refusedHere, false, "heard: the quiet is over")
 end)
 
 scenario("the commands: off, the yell, a test - and the text across the screen for whoever asks for it", function()
@@ -744,6 +884,9 @@ scenario("diagnostics and logout run; the report is SavedVariables-safe and hold
     equal(report.client.spellName[1], "War Stomp"); equal(report.client.castSecrecy[1], 2)
     equal(report.client.stunTracker.supported[1], true); equal(report.client.combatLog.restricted[1], true)
     equal(#report.blockedActions, 0, "nothing blocked")
+    equal(report.client.chatLockdown[1], false, "the client's word on the chat lockdown is in the report")
+    equal(report.client.restrictions.PvPMatch[1], false); equal(report.client.restrictions.Encounter[1], false)
+    equal(report.call.chatLocked, false); equal(report.call.refusedHere, false); equal(report.call.counts.locked, 0)
     equal(report.stomp.seen.own, 1); equal(report.call.armed, true); equal(report.call.counts.heard, 1)
     equal(#report.stomps, 1); equal(report.stomps[1].grade, "nice")
     equal(report.yells[1].result, "heard")

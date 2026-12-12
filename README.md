@@ -41,6 +41,10 @@ swallowed). A held key repeats, and a repeat is no press to the client, so a key
 down and again only after a second without it. A call nobody pressed a key for in six seconds is dropped,
 and there is one yell in three seconds at most.
 
+In a battleground match, a boss fight or a keystone run the client takes no chat from an addon at all, key
+press or not (its chat lockdown). There the stomps are still seen and kept, and the call is dropped unsent -
+the addon asks the client first, so nothing is refused and no "Interface action failed" message appears.
+
 `/ws yell off` keeps the call off the channel; `/ws screen on` puts it across the middle of your screen as
 well, with a sound (off unless asked for: the yell is the call).
 
@@ -73,4 +77,5 @@ Stomp on every character.
 
 `lua tests/run.lua` from the addon's folder (Lua 5.4; the addon's files run in a 5.1-shaped environment).
 The mock models secret values, unit tokens and nameplates, the key frame (presses, repeats, releases) and
-the client's refusals - a swallowed key or a forbidden action fails a scenario.
+the client's refusals, its chat lockdown among them - a swallowed key, a forbidden action or a chat message
+the client refused (unless the scenario is about that refusal) fails a scenario.

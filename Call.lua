@@ -17,6 +17,16 @@
 -- counted as held after its first press, and nothing was yelled). So a repeat is told by its timing: a
 -- held key goes down again within a second at the longest (the keyboard's own repeat delay); a key that
 -- has not gone down for longer than that is pressed afresh.
+--
+-- THE CLIENT'S CHAT LOCKDOWN. While a battleground match, a boss fight or a keystone run is on, the
+-- client takes no chat from addon code at all, key press or not: the yell is refused ("Interface action
+-- failed because of an AddOn"), and a pcall around it does not keep the refusal from being raised. Seen
+-- 2026-12-11 on build 71346: every yell sent inside a key press in Alterac Valley was refused, in a fight
+-- and out of one, and the night before one in a Scholomance fight - after one on the trash was heard.
+-- So the client is asked first (C_ChatInfo.InChatMessagingLockdown, and which of its addon restrictions
+-- are in force), and a call that comes due in a lockdown is dropped unsent. Should the client refuse a
+-- yell without having said so, that is the one refusal: the addon keeps quiet until the place changes
+-- (a loading screen, a restriction beginning or ending) or a yell is heard again.
 local _, ns = ...
 
 local Call = {}
@@ -43,9 +53,48 @@ local pending          -- { text, expires, entry }
 local lastYell = -100
 local armed = false
 
-Call.counts = { queued = 0, sent = 0, expired = 0, tooSoon = 0, heard = 0, blocked = 0, keyDowns = 0, repeats = 0, keyUps = 0 }
+Call.counts = { queued = 0, sent = 0, expired = 0, tooSoon = 0, heard = 0, blocked = 0, locked = 0, quiet = 0, keyDowns = 0, repeats = 0, keyUps = 0 }
 
 local sendChat = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+
+------------------------------------------------------------------------
+-- The client's chat lockdown
+------------------------------------------------------------------------
+-- the client's addon restrictions (Enum.AddOnRestrictionType), and the ones that take chat away from
+-- addon code. A fight alone never did (yells in combat have gone out since the first day), and neither
+-- does a dungeon's map by itself (a yell on the trash was heard).
+local RESTRICTIONS = { "Combat", "Encounter", "ChallengeMode", "PvPMatch", "Map", "Chat" }
+local TAKES_CHAT = { Encounter = true, ChallengeMode = true, PvPMatch = true, Chat = true }
+
+-- what the client says right now: is chat locked for an addon, and - in words, for the record - its own
+-- answer and every restriction in force ("chat lockdown, PvPMatch"; "" when there is none)
+function Call.Lockdown()
+    local locked, said = false, {}
+    local info = C_ChatInfo
+    if info and type(info.InChatMessagingLockdown) == "function" then
+        local ok, answer = pcall(info.InChatMessagingLockdown)
+        if ok and not ns.IsSecret(answer) and answer == true then
+            locked = true
+            said[#said + 1] = "chat lockdown"
+        end
+    end
+    local actions, kinds = C_RestrictedActions, Enum and Enum.AddOnRestrictionType
+    if actions and type(actions.IsAddOnRestrictionActive) == "function" and type(kinds) == "table" then
+        for _, name in ipairs(RESTRICTIONS) do
+            local kind = kinds[name]
+            if kind ~= nil then
+                local ok, active = pcall(actions.IsAddOnRestrictionActive, kind)
+                if ok and not ns.IsSecret(active) and active == true then
+                    said[#said + 1] = name
+                    if TAKES_CHAT[name] then
+                        locked = true
+                    end
+                end
+            end
+        end
+    end
+    return locked, table.concat(said, ", ")
+end
 
 ------------------------------------------------------------------------
 -- On your screen
@@ -102,7 +151,9 @@ local function keep(entry)
     end
 end
 
--- inside a key press (or a slash command, which is one): the waiting call goes out
+-- inside a key press (or a slash command, which is one): the waiting call goes out - unless the client
+-- takes no chat from an addon here. Returns whether it went, and the word "locked" when it is the
+-- client's lockdown that kept it in.
 function Call:Flush(source)
     local call = pending
     if not call then
@@ -119,6 +170,18 @@ function Call:Flush(source)
     if now - lastYell < YELL_GAP then
         counts.tooSoon = counts.tooSoon + 1
         call.entry.result = "too soon after the last yell"
+        return false
+    end
+    local locked, said = Call.Lockdown()
+    call.entry.client = said ~= "" and said or nil
+    if locked then
+        counts.locked = counts.locked + 1
+        call.entry.result = "not sent: the client takes no chat from an addon here"
+        return false, "locked"
+    end
+    if Call.refusedHere and source ~= "slash" then -- ('/ws test' is the player's own wish: it may try)
+        counts.quiet = counts.quiet + 1
+        call.entry.result = "not sent: the client refused a yell here"
         return false
     end
     lastYell = now
@@ -219,8 +282,24 @@ ns:On("CHAT_MSG_YELL", function(_, text, sender)
         if not ns.IsSecret(sender) and (sender == me or me == nil) then
             entry.result = "heard"
             Call.counts.heard = Call.counts.heard + 1
+            Call.refusedHere = nil -- yells go out here (again)
         end
     end
+end)
+
+-- the place changed: a refusal the client gave without saying why may not hold any more. A loading
+-- screen is one; so is any of the client's restrictions beginning or ending - but not a fight, which
+-- comes and goes inside a battleground match without unlocking anything.
+ns:On("PLAYER_ENTERING_WORLD", function()
+    Call.refusedHere = nil
+end)
+
+ns:On("ADDON_RESTRICTION_STATE_CHANGED", function(_, kind)
+    local kinds = Enum and Enum.AddOnRestrictionType
+    if ns.IsSecret(kind) or (type(kinds) == "table" and kind == kinds.Combat) then
+        return
+    end
+    Call.refusedHere = nil
 end)
 
 ns.blockedActions = {}
@@ -233,9 +312,17 @@ for _, event in ipairs({ "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }) do
         local entry = Call.lastSent
         if entry and entry.result == "sent" and GetTime() - entry.t < 15 then
             entry.result = "blocked by the client"
+            entry.client = entry.client or "nothing" -- what the client had said of a lockdown when asked
             Call.counts.blocked = Call.counts.blocked + 1
             if entry.source == "keyup" then
                 Call.keyUpRefused = true -- a key's release is no key press to this client: not again
+            else
+                -- refused inside a key press, having named no lockdown: not again in this place
+                Call.refusedHere = true
+                if not Call.refusalSaid then
+                    Call.refusalSaid = true
+                    ns:Print("the client refused the yell here - no more yells until you leave this place (|cffffd100/ws test|r tries one).")
+                end
             end
         end
     end)
@@ -254,9 +341,12 @@ ns:Listen("STOMP", function(grade, record)
 end)
 
 function Call:Describe()
+    local locked, said = Call.Lockdown()
     return {
         armed = armed, armProblem = Call.armProblem, pending = pending and pending.text or nil, counts = Call.counts,
         bannerShown = banner and banner:IsShown() or false,
+        chatLocked = locked, lockdown = said ~= "" and said or nil, -- right now: locked for an addon? what is in force
+        refusedHere = Call.refusedHere == true, keyUpRefused = Call.keyUpRefused == true,
         chatRestricted = (C_ChatInfo and type(C_ChatInfo.AreOutgoingAddonChatMessagesRestricted) == "function")
             and C_ChatInfo.AreOutgoingAddonChatMessagesRestricted() or nil,
     }
@@ -312,6 +402,9 @@ ns:RegisterCommand("test", "'/ws test' calls a NICE WARSTOMP! as if one had land
     end
     if ns:GetOption("yell") then
         Call:Queue(grade, record)
-        Call:Flush("slash") -- (a slash command is a key press)
+        local _, why = Call:Flush("slash") -- (a slash command is a key press)
+        if why == "locked" then
+            ns:Print("no yell: the client takes no chat from an addon during a battleground match or a boss fight.")
+        end
     end
 end)

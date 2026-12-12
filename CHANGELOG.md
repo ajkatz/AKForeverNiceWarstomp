@@ -1,5 +1,17 @@
 # AKForeverNiceWarstomp
 
+## 0.1.2
+
+- No more "Interface action failed because of an AddOn" in battlegrounds and boss fights. While a
+  battleground match, a boss fight or a keystone run is on, the client takes no chat from an addon at all,
+  key press or not - every yell sent in Alterac Valley was refused. The addon now asks the client first and
+  drops the call unsent there; the stomps are still seen and kept, and the yell is back when the match or
+  the fight is over.
+- Should the client refuse a yell without having named a lockdown, that is the one refusal: the addon says
+  so once and keeps quiet until you leave the place (`/ws test` tries one).
+- `/ws stats` counts the calls kept in; the report (`/ws diag`) carries the client's word on the lockdown
+  and, with every yell, which of the client's restrictions were in force.
+
 ## 0.1.1
 
 - Listing and README: every command named, and the Community paragraph with the Discord invite. The

@@ -14,7 +14,7 @@ A Tauren's War Stomp that lands deserves to be called. **When a Tauren near you 
 
 - **Whose stomps:** your group's, your target's, your focus's, anybody's with a nameplate (friendly nameplates on for the Taurens you are not grouped with). Your own are not called - you know what you did (`/ws mine on` calls them too).
 - **How it knows:** the client hides what other players cast, so another Tauren's stomp is a guess - a cast of half a second, by a Tauren, that stunned something. The hits are counted on the enemy nameplates around you, five marks at most.
-- **The yell:** an addon may not speak in chat on its own on this realm, so the call goes out inside your next key press - a held key's repeats are not presses - and no key is ever swallowed. One yell in three seconds at most; a call nobody pressed a key for in six seconds is dropped.
+- **The yell:** an addon may not speak in chat on its own on this realm, so the call goes out inside your next key press - a held key's repeats are not presses - and no key is ever swallowed. One yell in three seconds at most; a call nobody pressed a key for in six seconds is dropped. In a battleground match or a boss fight the client takes no chat from an addon at all, so there the call is dropped unsent.
 - **Built not to break things:** nothing of Blizzard's is touched, the combat log is never registered, no timer runs - no "action blocked" popups.
 
 ### Commands

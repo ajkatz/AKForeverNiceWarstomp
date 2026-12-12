@@ -59,7 +59,17 @@ function Diagnostics:Client()
     local secrets, diminish, log = C_Secrets or {}, C_SpellDiminish or {}, C_CombatLog or {}
     local stun = Enum and Enum.SpellDiminishCategory and Enum.SpellDiminishCategory.Stun
     local rules = Enum and Enum.SpellDiminishRuleset or {}
+    -- the client's addon restrictions, each asked by name: which are in force as the report is taken
+    local restrictions, actions = {}, C_RestrictedActions or {}
+    for name, kind in pairs(Enum and type(Enum.AddOnRestrictionType) == "table" and Enum.AddOnRestrictionType or {}) do
+        if type(name) == "string" then
+            restrictions[name] = ask(actions.IsAddOnRestrictionActive, kind)
+        end
+    end
     return {
+        -- the chat lockdown (a battleground match, a boss fight): the client takes no yell from an addon
+        chatLockdown = ask(C_ChatInfo and C_ChatInfo.InChatMessagingLockdown),
+        restrictions = restrictions,
         spellName = ask(C_Spell and C_Spell.GetSpellName, spell),
         castSecrecy = ask(secrets.GetSpellCastSecrecy, spell),      -- 0 never secret, 1 always, 2 depends
         auraSecrecy = ask(secrets.GetSpellAuraSecrecy, spell),
@@ -131,8 +141,8 @@ end
 
 ns:RegisterCommand("stats", "this session: casts seen, stomps called, yells sent", function()
     local seen, counts = ns.Stomp.seen, ns.Call.counts
-    ns:Print(string.format("this session: %d cast(s) seen (%d with the spell named, %d hidden), %d stomp(s) of yours, %d guessed; %d nameplate(s) seen, %d aura change(s); %d call(s) queued, %d yelled, %d heard back, %d blocked, %d stale; keys: %d down (%d of them repeats), %d up.",
-        seen.casts, seen.named, seen.hidden, seen.own, seen.guessed, seen.nameplates, seen.auraChanges, counts.queued, counts.sent, counts.heard, counts.blocked, counts.expired, counts.keyDowns, counts.repeats, counts.keyUps))
+    ns:Print(string.format("this session: %d cast(s) seen (%d with the spell named, %d hidden), %d stomp(s) of yours, %d guessed; %d nameplate(s) seen, %d aura change(s); %d call(s) queued, %d yelled, %d heard back, %d blocked, %d stale, %d kept in (the client's chat lockdown: a battleground match, a boss fight); keys: %d down (%d of them repeats), %d up.",
+        seen.casts, seen.named, seen.hidden, seen.own, seen.guessed, seen.nameplates, seen.auraChanges, counts.queued, counts.sent, counts.heard, counts.blocked, counts.expired, counts.locked + counts.quiet, counts.keyDowns, counts.repeats, counts.keyUps))
 end)
 
 ns:RegisterCommand("diag", "save a report into the settings file (then /reload, so that it is written to disk)", function()
